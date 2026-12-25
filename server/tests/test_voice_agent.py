@@ -38,6 +38,7 @@ class VoiceAgentTest(unittest.TestCase):
                 "list_recent_workers",
                 "get_today_ppe_violations",
                 "get_violations",
+                "navigate_to_page",
             },
         )
 

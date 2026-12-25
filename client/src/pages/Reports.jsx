@@ -123,7 +123,7 @@ export default function Reports() {
           gateId: selectedGateId !== 'ALL' ? selectedGateId : filters.gateId,
         });
       }
-      setSuccessMsg(`Report "${downloadedFilename}" successfully generated and saved to database.`);
+      setSuccessMsg(`Report "${downloadedFilename}" successfully generated.`);
       loadReports();
     } catch (err) {
       setErrorMsg(err.message || 'Failed to generate PDF report.');
@@ -510,7 +510,7 @@ export default function Reports() {
                   )}
                 </button>
                 <p className="text-center mt-2.5 text-[0.68rem] text-textMuted">
-                  Automatically logged to audit trail &amp; persisted in SQLite database
+                  Generated on demand and downloaded as a PDF
                 </p>
               </div>
             </div>
@@ -570,7 +570,7 @@ export default function Reports() {
               <div>
                 <SectionHeader
                   title="Database Reports Archive"
-                  subtitle={`Showing ${filteredReports.length} ${filteredReports.length === 1 ? 'report' : 'reports'} persisted in SQLite database`}
+                  subtitle="Generated PDFs are downloaded directly; report history is not stored."
                 />
               </div>
             </div>

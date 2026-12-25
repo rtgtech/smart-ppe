@@ -3,6 +3,16 @@ export const USE_MOCK = false;
 
 export const BASE_URL = import.meta.env?.VITE_SURAKSHA_API_URL || '/api/v1';
 
+export function getSessionId() {
+  if (typeof sessionStorage === 'undefined') return 'browser-unknown';
+  let id = sessionStorage.getItem('suraksha-session-id');
+  if (!id) {
+    id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    sessionStorage.setItem('suraksha-session-id', id);
+  }
+  return id;
+}
+
 export function resolveMock(value, delay = 220) {
   return new Promise((resolve) => setTimeout(() => resolve(value), delay));
 }
@@ -10,8 +20,8 @@ export function resolveMock(value, delay = 220) {
 
 export async function request(path, options = {}) {
   const res = await fetch(`${BASE_URL}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
     ...options,
+    headers: { 'Content-Type': 'application/json', 'X-Session-ID': getSessionId(), ...(options.headers || {}) },
   });
   if (!res.ok) throw new Error(`SURAKSHA API error ${res.status}: ${path}`);
   return res.json();
@@ -22,6 +32,7 @@ export async function apiRequest(path, options = {}) {
   const headers = {
     ...(!isFormData ? { 'Content-Type': 'application/json' } : {}),
     ...(options.headers || {}),
+    'X-Session-ID': getSessionId(),
   };
   const res = await fetch(`${BASE_URL}${path}`, {
     ...options,

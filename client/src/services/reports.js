@@ -1,4 +1,4 @@
-import { apiRequest, filterQuery, BASE_URL } from './api';
+import { apiRequest, filterQuery, BASE_URL, getSessionId } from './api';
 
 export function listReports(filters) {
   return apiRequest(`/reports${filterQuery(filters)}`);
@@ -10,7 +10,7 @@ export function listRecentReports() {
 
 export async function downloadReportFile(url, fallbackFilename = 'SURAKSHA_Report.pdf') {
   const fullUrl = url.startsWith('http') ? url : `${BASE_URL}${url}`;
-  const response = await fetch(fullUrl);
+  const response = await fetch(fullUrl, { headers: { 'X-Session-ID': getSessionId() } });
   if (!response.ok) {
     let errMsg = `Failed to generate report (HTTP ${response.status})`;
     try {

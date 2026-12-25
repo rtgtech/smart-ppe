@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { downloadAllEmployeesReportPdf, downloadEmployeeReportPdf } from '../services/reports';
 
 const defaultVoiceUrl = () => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -7,6 +9,10 @@ const defaultVoiceUrl = () => {
 
 const VOICE_URL = import.meta.env.VITE_VOICE_WS_URL || defaultVoiceUrl();
 const VOICE_DEBUG = import.meta.env.DEV || import.meta.env.VITE_VOICE_DEBUG === 'true';
+const voiceNavigationPaths = new Set([
+  '/dashboard', '/live', '/ppe', '/workers', '/attendance', '/alerts', '/reports',
+  '/devices', '/devices/sync', '/champions', '/settings', '/settings/ppe', '/settings/users',
+]);
 
 function voiceLog(message, details) {
   if (!VOICE_DEBUG) return;
@@ -15,6 +21,7 @@ function voiceLog(message, details) {
 }
 
 export function useVoiceAgent() {
+  const navigate = useNavigate();
   const [status, setStatus] = useState('idle');
   const [mode, setMode] = useState(null);
   const [error, setError] = useState(null);
@@ -171,6 +178,19 @@ export function useVoiceAgent() {
               text: message.text,
             }]);
           }
+          if (message.type === 'navigation_request' && voiceNavigationPaths.has(message.path)) {
+            navigate(message.path);
+          }
+          if (message.type === 'report_request' && ['WEEKLY', 'MONTHLY'].includes(message.period)) {
+            const download = message.scope === 'ALL'
+              ? downloadAllEmployeesReportPdf({ period: message.period })
+              : downloadEmployeeReportPdf({ workerId: message.worker_id, period: message.period });
+            void download.catch((caught) => {
+              if (operation !== operationRef.current) return;
+              setError(caught instanceof Error ? caught.message : 'The report could not be generated.');
+              setStatus('error');
+            });
+          }
           if (message.type === 'error') {
             sessionErrorRef.current = true;
             setError(message.message || 'The voice agent encountered an error.');
@@ -200,7 +220,7 @@ export function useVoiceAgent() {
       setError(caught instanceof Error ? caught.message : 'Microphone access was not available.');
       await releaseAudio();
     }
-  }, [clearPlayback, playAudio, releaseAudio, startCapture, stopSession]);
+  }, [clearPlayback, navigate, playAudio, releaseAudio, startCapture, stopSession]);
 
   const toggleSession = useCallback(() => {
     if (sessionIdRef.current) stopSession('microphone-clicked');

@@ -26,4 +26,3 @@ class Worker(Base):
     attendance_logs = relationship("AttendanceLog", back_populates="worker")
     alerts = relationship("Alert", back_populates="worker")
     safety_scores = relationship("SafetyScore", back_populates="worker", cascade="all, delete-orphan")
-    generated_reports = relationship("Report", back_populates="generator")

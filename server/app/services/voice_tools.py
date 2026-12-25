@@ -11,6 +11,15 @@ LIST_WORKER_NAMES_TOOL = "list_worker_names"
 LIST_RECENT_WORKERS_TOOL = "list_recent_workers"
 TODAY_PPE_VIOLATIONS_TOOL = "get_today_ppe_violations"
 GET_VIOLATIONS_TOOL = "get_violations"
+NAVIGATE_TO_PAGE_TOOL = "navigate_to_page"
+PRINT_REPORT_TOOL = "print_report"
+VOICE_NAVIGATION_PATHS = {
+    "dashboard": "/dashboard",
+    "workers": "/workers",
+    "attendance": "/attendance",
+    "alerts": "/alerts",
+    "reports": "/reports",
+}
 INDIA_TIMEZONE = timezone(timedelta(hours=5, minutes=30), name="Asia/Kolkata")
 PPE_DISPLAY_NAMES = {"Shoes": "Boots"}
 
@@ -320,3 +329,51 @@ def execute_get_violations(
 ) -> dict:
     with SessionLocal() as db:
         return fetch_violations(db, worker_name, date_value)
+
+
+def prepare_print_report(
+    db: Session,
+    period: str | None = None,
+    scope: str | None = None,
+    worker_name: str | None = None,
+) -> dict:
+    """Validate a voice report request and return clarification or download data."""
+    normalized_period = (period or "").strip().upper()
+    normalized_scope = (scope or "").strip().upper()
+    if normalized_period not in {"WEEKLY", "MONTHLY"}:
+        return {"status": "NEEDS_CLARIFICATION", "missing": "period", "question": "Would you like a weekly or monthly report?"}
+    if normalized_scope not in {"EMPLOYEE", "ALL"}:
+        return {"status": "NEEDS_CLARIFICATION", "missing": "scope", "question": "Should I make this for one employee or all employees?"}
+
+    if normalized_scope == "ALL":
+        return {"status": "READY", "period": normalized_period, "scope": "ALL"}
+    if not worker_name or not worker_name.strip():
+        return {"status": "NEEDS_CLARIFICATION", "missing": "worker_name", "question": "Which employee should I use?"}
+
+    resolution = _resolve_violation_worker(db, worker_name)
+    if resolution["status"] == "AMBIGUOUS_WORKER":
+        return {
+            "status": "AMBIGUOUS_WORKER",
+            "candidates": resolution["candidates"],
+            "question": "I found more than one matching employee. Which one do you mean?",
+        }
+    if resolution["status"] == "WORKER_NOT_FOUND":
+        return {"status": "WORKER_NOT_FOUND", "worker_name": worker_name}
+    worker = resolution["worker"]
+    return {
+        "status": "READY",
+        "period": normalized_period,
+        "scope": "EMPLOYEE",
+        "worker_id": worker.worker_id,
+        "worker_name": worker.name,
+        "employee_code": worker.employee_code,
+    }
+
+
+def execute_prepare_print_report(
+    period: str | None = None,
+    scope: str | None = None,
+    worker_name: str | None = None,
+) -> dict:
+    with SessionLocal() as db:
+        return prepare_print_report(db, period, scope, worker_name)

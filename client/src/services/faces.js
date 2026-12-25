@@ -1,3 +1,4 @@
+import { getSessionId } from './api';
 const VISION_BASE_URL = (import.meta.env?.VITE_VISION_HTTP_URL || '').replace(/\/$/, '');
 
 function formatErrorDetail(detail, fallback) {
@@ -16,7 +17,10 @@ function formatErrorDetail(detail, fallback) {
 }
 
 async function faceRequest(path, options) {
-  const response = await fetch(`${VISION_BASE_URL}${path}`, options);
+  const response = await fetch(`${VISION_BASE_URL}${path}`, {
+    ...options,
+    headers: { ...(options.headers || {}), 'X-Session-ID': getSessionId() },
+  });
 
   if (!response.ok) {
     let detail = `Face registration failed (${response.status}).`;

@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.models import Alert, AttendanceLog, ComplianceLog, Report, SafetyScore, Worker, WorkerPpe
+from app.models import Alert, AttendanceLog, ComplianceLog, SafetyScore, Worker, WorkerPpe
 from app.schemas.department import DepartmentRead
 from app.schemas.worker import WorkerCreate, WorkerUpdate
 from app.services import workers as worker_service
@@ -198,9 +198,6 @@ async def delete_worker(worker_id: int, db: Session = Depends(get_db)):
         db.query(ComplianceLog).filter(ComplianceLog.worker_id == worker_id).delete(synchronize_session=False)
         db.query(WorkerPpe).filter(WorkerPpe.worker_id == worker_id).delete(synchronize_session=False)
         db.query(SafetyScore).filter(SafetyScore.worker_id == worker_id).delete(synchronize_session=False)
-        db.query(Report).filter(Report.generated_by == worker_id).update(
-            {Report.generated_by: None}, synchronize_session=False
-        )
         db.delete(worker)
         db.flush()
 

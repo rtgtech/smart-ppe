@@ -28,7 +28,6 @@ from app.models import (
     Mine,
     PpeDetection,
     PpeItem,
-    Report,
     SafetyScore,
     Worker,
 )
@@ -40,7 +39,6 @@ from app.schemas.department import DepartmentCreate, DepartmentUpdate
 from app.schemas.gate import GateCreate, GateUpdate
 from app.schemas.mine import MineCreate, MineUpdate
 from app.schemas.ppe_item import PpeItemCreate, PpeItemUpdate
-from app.schemas.report import ReportCreate, ReportUpdate
 from app.services.workers import latest_safety_score
 
 
@@ -222,62 +220,6 @@ def _gate_event_row(event: GateEvent) -> dict:
     }
 
 
-def _report_row(report: Report, db: Session) -> dict:
-    worker = db.get(Worker, report.generated_by) if report.generated_by else None
-
-    # Calculate actual compliance event records in this period from db
-    comp_count = db.query(func.count(ComplianceLog.log_id)).filter(
-        func.date(ComplianceLog.entry_time) >= str(report.period_start),
-        func.date(ComplianceLog.entry_time) <= str(report.period_end),
-    )
-    if report.generated_by:
-        comp_count = comp_count.filter(ComplianceLog.worker_id == report.generated_by)
-    records_count = comp_count.scalar() or 0
-
-    file_name = report.file_url or ""
-    is_all = "All_Employees" in file_name or "ALL_EMPLOYEES" in file_name.upper()
-    is_employee = bool((worker or ("Employee_" in file_name)) and not is_all)
-    period_name = "Monthly" if "MONTHLY" in (report.report_type or "").upper() or "Monthly" in file_name else "Weekly"
-
-    if is_employee and worker:
-        name = f"{period_name} Employee Safety Audit — {worker.name} ({worker.employee_code})"
-        scope = "Individual Employee"
-        target = f"{worker.name} ({worker.employee_code})"
-    elif is_employee and "Employee_" in file_name:
-        parts = file_name.replace(".pdf", "").split("_")
-        code = parts[3] if len(parts) > 3 else "Worker"
-        name = f"{period_name} Employee Safety Audit ({code})"
-        scope = "Individual Employee"
-        target = code
-    else:
-        name = f"{period_name} Workforce Safety & Compliance Roster"
-        scope = "All Employees"
-        target = "Mine-Wide Workforce"
-
-    download_url = f"/reports/{report.report_id}/download"
-    gen_time_str = report.generated_at.strftime("%d %b %Y, %H:%M") if report.generated_at else "—"
-
-    return {
-        "report_id": report.report_id,
-        "id": f"RPT-{report.report_id:04d}",
-        "name": name,
-        "report_type": period_name.upper(),
-        "scope": scope,
-        "target": target,
-        "description": f"Audit-ready {period_name.lower()} report covering {report.period_start.strftime('%d %b %Y')} to {report.period_end.strftime('%d %b %Y')}",
-        "date": report.period_end.strftime("%Y-%m-%d"),
-        "period_start": str(report.period_start),
-        "period_end": str(report.period_end),
-        "period_label": f"{report.period_start.strftime('%d %b %Y')} – {report.period_end.strftime('%d %b %Y')}",
-        "lastGenerated": gen_time_str,
-        "records": records_count,
-        "status": "READY",
-        "file_url": report.file_url,
-        "download_url": download_url,
-    }
-
-
-@router.get("/mines")
 def list_mines(db: Session = Depends(get_db)):
     return db.query(Mine).order_by(Mine.name).all()
 
@@ -1031,104 +973,8 @@ def delete_compliance(log_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/reports")
-def list_reports(date: str | None = None, shift: str | None = None, gate_id: int | None = None, worker: str | None = None, db: Session = Depends(get_db)):
-    selected, shift, gate_id = _query_filters(date, shift, gate_id)
-    query = db.query(Report)
-    if selected:
-        query = query.filter(Report.period_start <= selected, Report.period_end >= selected)
-    if worker:
-        worker_obj = db.query(Worker).filter(
-            or_(Worker.employee_code.ilike(f"%{worker}%"), Worker.name.ilike(f"%{worker}%"))
-        ).first()
-        if worker_obj:
-            query = query.filter(Report.generated_by == worker_obj.worker_id)
-    reports = [_report_row(report, db) for report in query.order_by(Report.generated_at.desc()).all()]
-    return reports
-
-
-@router.post("/reports", status_code=status.HTTP_201_CREATED)
-def create_report(payload: ReportCreate, db: Session = Depends(get_db)):
-    report = Report(**payload.model_dump())
-    db.add(report)
-    db.commit()
-    db.refresh(report)
-    return _report_row(report, db)
-
-
-@router.get("/reports/{report_id}")
-def get_report(report_id: int, db: Session = Depends(get_db)):
-    report = db.get(Report, report_id)
-    if report is None:
-        raise HTTPException(404, "Report not found")
-    return _report_row(report, db)
-
-
-@router.get("/reports/{report_id}/download")
-def download_report_by_id(report_id: int, db: Session = Depends(get_db)):
-    report = db.get(Report, report_id)
-    if report is None:
-        raise HTTPException(404, "Report not found")
-
-    period_type = "MONTHLY" if "MONTHLY" in (report.report_type or "").upper() else "WEEKLY"
-    if report.generated_by:
-        worker = db.get(Worker, report.generated_by)
-        if not worker:
-            raise HTTPException(404, "Worker associated with report not found")
-        try:
-            pdf_bytes = generate_employee_report(
-                db=db,
-                worker_id=worker.worker_id,
-                start_date=report.period_start,
-                end_date=report.period_end,
-                period_type=period_type,
-            )
-        except Exception as exc:
-            logger.error("Employee PDF download failed | error=%s", exc, exc_info=True)
-            raise HTTPException(500, "Failed to generate report PDF") from exc
-        filename = report.file_url or f"SURAKSHA_Employee_{period_type}_{worker.employee_code}_{report.period_end}.pdf"
-    else:
-        try:
-            pdf_bytes = generate_all_employees_report(
-                db=db,
-                start_date=report.period_start,
-                end_date=report.period_end,
-                period_type=period_type,
-            )
-        except Exception as exc:
-            logger.error("All-Employees PDF download failed | error=%s", exc, exc_info=True)
-            raise HTTPException(500, "Failed to generate workforce report PDF") from exc
-        filename = report.file_url or f"SURAKSHA_All_Employees_{period_type}_{report.period_end}.pdf"
-
-    return StreamingResponse(
-        io.BytesIO(pdf_bytes),
-        media_type="application/pdf",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "Access-Control-Expose-Headers": "Content-Disposition",
-        },
-    )
-
-
-@router.patch("/reports/{report_id}")
-def update_report(report_id: int, payload: ReportUpdate, db: Session = Depends(get_db)):
-    report = db.get(Report, report_id)
-    if report is None:
-        raise HTTPException(404, "Report not found")
-    for field, value in payload.model_dump(exclude_unset=True).items():
-        setattr(report, field, value)
-    db.commit()
-    db.refresh(report)
-    return _report_row(report, db)
-
-
-@router.delete("/reports/{report_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_report(report_id: int, db: Session = Depends(get_db)):
-    report = db.get(Report, report_id)
-    if report is None:
-        raise HTTPException(404, "Report not found")
-    db.delete(report)
-    db.commit()
-    return Response(status_code=204)
+def list_reports():
+    return []
 
 
 def _resolve_report_dates(period: str | None, date_str: str | None, month_str: str | None) -> tuple[date_type, date_type, str]:
@@ -1244,17 +1090,6 @@ def download_employee_report_pdf(
         },
     )
 
-    # Save to Report table
-    report_record = Report(
-        report_type=rpt_type,
-        period_start=start_date,
-        period_end=end_date,
-        generated_by=worker.worker_id,
-        file_url=filename,
-    )
-    db.add(report_record)
-    db.commit()
-
     return StreamingResponse(
         io.BytesIO(pdf_bytes),
         media_type="application/pdf",
@@ -1315,15 +1150,6 @@ def download_all_employees_report_pdf(
             "filename": filename,
         },
     )
-
-    report_record = Report(
-        report_type=rpt_type,
-        period_start=start_date,
-        period_end=end_date,
-        file_url=filename,
-    )
-    db.add(report_record)
-    db.commit()
 
     return StreamingResponse(
         io.BytesIO(pdf_bytes),

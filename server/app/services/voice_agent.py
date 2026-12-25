@@ -14,11 +14,15 @@ from app.services.voice_tools import (
     GET_VIOLATIONS_TOOL,
     LIST_RECENT_WORKERS_TOOL,
     LIST_WORKER_NAMES_TOOL,
+    NAVIGATE_TO_PAGE_TOOL,
+    PRINT_REPORT_TOOL,
     TODAY_PPE_VIOLATIONS_TOOL,
+    VOICE_NAVIGATION_PATHS,
     execute_get_violations,
     execute_list_recent_workers,
     execute_list_worker_names,
     execute_today_ppe_violations,
+    execute_prepare_print_report,
 )
 
 logger = logging.getLogger("suraksha.voice")
@@ -46,9 +50,24 @@ state clearly that no matching violations were found and never invent records. F
 "this person" or "that worker", use the most recently and unambiguously named worker in the
 conversation; if there is none, ask for the worker's name instead of querying all workers.
 
-Attendance, safety scores, and all other operational-data access are not connected yet. If asked
-for those values, clearly say they are unavailable. Never guess or fabricate data. Do not mention
-internal implementation details unless the user explicitly asks.
+Attendance and safety-score lookups are not connected yet. If asked for those values, clearly say
+they are unavailable. Never guess or fabricate data. Do not mention internal implementation details
+unless the user explicitly asks.
+
+When the user asks to open, show, or go to a section of the application, use navigate_to_page.
+Map ordinary names to page values: overview/home means dashboard; live monitoring means live;
+protective equipment means ppe; worker directory means workers; safety alerts means alerts;
+device synchronization means devices_sync; PPE settings means settings_ppe; user settings means
+settings_users. Ask a brief clarifying question when the destination is unclear. After navigation,
+confirm briefly.
+
+When the user asks to print or generate a report, use print_report. Determine whether they want a
+WEEKLY or MONTHLY report, and whether it is for one EMPLOYEE or ALL employees. If either detail is
+missing, call the tool with what you know, ask its returned follow-up question, and keep asking until
+the request is complete. For EMPLOYEE scope, resolve and pass the employee name or employee code;
+if there are duplicate matches, ask the user to choose a candidate. Do not trigger report generation
+until the tool returns READY. When READY, the app generates and downloads a printable PDF; tell the
+user that the download has started.
 """.strip()
 
 
@@ -145,6 +164,42 @@ def live_config() -> Any:
                                         "Omit for latest records across dates."
                                     ),
                                 },
+                            },
+                            "additionalProperties": False,
+                        },
+                    ),
+                    types.FunctionDeclaration(
+                        name=NAVIGATE_TO_PAGE_TOOL,
+                        description=(
+                            "Navigate the user's application to a supported page when they ask to "
+                            "open, show, or go to that section."
+                        ),
+                        parameters_json_schema={
+                            "type": "object",
+                            "properties": {
+                                "page": {
+                                    "type": "string",
+                                    "enum": list(VOICE_NAVIGATION_PATHS),
+                                    "description": "Supported application page to open.",
+                                }
+                            },
+                            "required": ["page"],
+                            "additionalProperties": False,
+                        },
+                    ),
+                    types.FunctionDeclaration(
+                        name=PRINT_REPORT_TOOL,
+                        description=(
+                            "Prepare a printable weekly or monthly safety report for one employee "
+                            "or all employees. Call with known details; missing period, scope, or "
+                            "employee identity will return a clarification question."
+                        ),
+                        parameters_json_schema={
+                            "type": "object",
+                            "properties": {
+                                "period": {"type": "string", "enum": ["WEEKLY", "MONTHLY"]},
+                                "scope": {"type": "string", "enum": ["EMPLOYEE", "ALL"]},
+                                "worker_name": {"type": "string", "minLength": 2, "maxLength": 100},
                             },
                             "additionalProperties": False,
                         },
@@ -282,15 +337,49 @@ async def _handle_tool_calls(runtime: VoiceRuntime, live_session: Any, tool_call
             LIST_RECENT_WORKERS_TOOL,
             TODAY_PPE_VIOLATIONS_TOOL,
             GET_VIOLATIONS_TOOL,
+            NAVIGATE_TO_PAGE_TOOL,
+            PRINT_REPORT_TOOL,
         }:
             try:
-                if function_call.name == GET_VIOLATIONS_TOOL:
+                if function_call.name == NAVIGATE_TO_PAGE_TOOL:
+                    arguments = function_call.args or {}
+                    page = arguments.get("page")
+                    path = VOICE_NAVIGATION_PATHS.get(page)
+                    if path is None:
+                        payload = {"ok": False, "error": "unsupported_page"}
+                    else:
+                        await runtime.send_json(
+                            {
+                                "type": "navigation_request",
+                                "requestId": function_call.id,
+                                "page": page,
+                                "path": path,
+                            }
+                        )
+                        payload = {"ok": True, "result": {"page": page}}
+                elif function_call.name == PRINT_REPORT_TOOL:
+                    arguments = function_call.args or {}
+                    result = await asyncio.to_thread(
+                        execute_prepare_print_report,
+                        arguments.get("period"),
+                        arguments.get("scope"),
+                        arguments.get("worker_name"),
+                    )
+                    if result.get("status") == "READY":
+                        await runtime.send_json({
+                            "type": "report_request",
+                            "requestId": function_call.id,
+                            **result,
+                        })
+                    payload = {"ok": True, "result": result}
+                elif function_call.name == GET_VIOLATIONS_TOOL:
                     arguments = function_call.args or {}
                     result = await asyncio.to_thread(
                         execute_get_violations,
                         arguments.get("worker_name"),
                         arguments.get("date"),
                     )
+                    payload = {"ok": True, "result": result}
                 else:
                     executor = {
                         LIST_WORKER_NAMES_TOOL: execute_list_worker_names,
@@ -298,13 +387,13 @@ async def _handle_tool_calls(runtime: VoiceRuntime, live_session: Any, tool_call
                         TODAY_PPE_VIOLATIONS_TOOL: execute_today_ppe_violations,
                     }[function_call.name]
                     result = await asyncio.to_thread(executor)
-                payload = {"ok": True, "result": result}
-                logger.info(
-                    "Voice tool completed session=%s tool=%s result_keys=%s",
-                    runtime.session_id[:8],
-                    function_call.name,
-                    ",".join(sorted(result)),
-                )
+                    payload = {"ok": True, "result": result}
+                if payload["ok"]:
+                    logger.info(
+                        "Voice tool completed session=%s tool=%s",
+                        runtime.session_id[:8],
+                        function_call.name,
+                    )
             except Exception:
                 logger.exception(
                     "Voice tool failed session=%s tool=%s",

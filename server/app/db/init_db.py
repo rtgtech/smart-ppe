@@ -4,7 +4,7 @@ from datetime import date, datetime
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
-from app.models import Base, Department, Device, Gate, Mine, PpeItem, SafetyScore, SeedState, Worker, WorkerPpe
+from app.models import Base, Department, Device, Gate, Mine, PpeItem, SafetyScore, Worker, WorkerPpe
 from app.db.session import engine
 from app.db.seed_ppe_data import PPE_CATALOG, seed_ppe_demo_data
 
@@ -159,8 +159,21 @@ def _migrate_ppe_items() -> None:
 def migrate_entry_schema() -> None:
     """Upgrade legacy SQLite databases without discarding operational records."""
     if not engine.url.drivername.startswith("sqlite"):
+        with engine.begin() as connection:
+            for table_name in ("reports", "audit_logs", "seed_state"):
+                connection.exec_driver_sql(f"DROP TABLE IF EXISTS {table_name}")
         Base.metadata.create_all(bind=engine)
         return
+
+    # These features now use generated PDFs and plaintext session logs. Drop
+    # legacy tables before create_all so they cannot be recreated at startup.
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        connection.commit()
+        with connection.begin():
+            for table_name in ("reports", "audit_logs", "seed_state"):
+                connection.exec_driver_sql(f"DROP TABLE IF EXISTS {table_name}")
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
 
     inspector = inspect(engine)
     if inspector.has_table("worker_ppe"):
@@ -393,10 +406,7 @@ def seed_initial_data(db: Session) -> None:
     if db.query(Device).filter(Device.serial_number == "AI-CAM-G01").one_or_none() is None:
         db.add(Device(gate_id=gate.gate_id, device_type="AI_CAMERA", serial_number="AI-CAM-G01", status="ONLINE"))
 
-    worker_seed = db.get(SeedState, WORKER_SEED_KEY)
-    should_seed_workers = worker_seed is None and db.query(Worker).count() == 0
-    if worker_seed is None:
-        db.add(SeedState(key=WORKER_SEED_KEY))
+    should_seed_workers = db.query(Worker).count() == 0
 
     if should_seed_workers:
         for code, name, dept_name, score, risk, violations in DEFAULT_WORKERS:
@@ -412,10 +422,7 @@ def seed_initial_data(db: Session) -> None:
 
     db.commit()
 
-    if db.get(SeedState, PPE_SEED_KEY) is None:
-        seed_ppe_demo_data(db)
-        db.add(SeedState(key=PPE_SEED_KEY))
-        db.commit()
+    seed_ppe_demo_data(db)
 
 
 def init_db() -> None:

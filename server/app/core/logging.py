@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import logging
 import logging.handlers
+from contextvars import ContextVar
 from pathlib import Path
+import re
+from threading import Lock
 
 
-LOG_DIR = Path(__file__).resolve().parents[2] / "logs"
+LOG_DIR = Path(__file__).resolve().parents[3] / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 LOG_FILE = LOG_DIR / "suraksha.log"
@@ -24,6 +27,19 @@ LOG_FORMAT = (
 )
 
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+session_id_var: ContextVar[str] = ContextVar("session_id", default="system")
+_session_log_lock = Lock()
+
+
+def log_session_event(message: str, *args) -> None:
+    session_id = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id_var.get())[:100] or "unknown"
+    rendered = message % args if args else message
+    line = f"{logging.Formatter().formatTime(logging.makeLogRecord({}), DATE_FORMAT)} | session={session_id} | {rendered}\n"
+    session_dir = LOG_DIR / "sessions"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    with _session_log_lock:
+        with (session_dir / f"{session_id}.log").open("a", encoding="utf-8") as log_file:
+            log_file.write(line)
 
 
 def configure_logging() -> None:
